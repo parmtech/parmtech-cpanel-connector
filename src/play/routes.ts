@@ -1,3 +1,4 @@
+import { createOAuthDiagnostic, readAuthorizationTransaction } from "../hosted/oauth-diagnostics.js";
 import express, { type Express, type Request, type Response } from "express";
 import { createPrivateKey } from "node:crypto";
 import { rateLimit } from "express-rate-limit";
@@ -79,8 +80,14 @@ export async function installPlayRoutes(app: Express, repo: HostedRepository, ba
   });
 
   app.get("/play/oauth/approve", async (req, res) => {
-    const tx = await repo.getAuthorizationTransaction(String(req.query.tx ?? ""));
-    if (!tx || tx.resource !== resource.href) return page(res, "Authorization request expired", "<p>Start a fresh Play Console plugin connection.</p>", 400);
+    const diagnostic = createOAuthDiagnostic("approval");
+    const result = await readAuthorizationTransaction(repo, req.query.tx, resource.href);
+    if ('reason' in result) {
+        diagnostic.record(result.reason);
+        return page(res, result.title, `<p>${esc(result.message)}</p><p>Reference: ${esc(diagnostic.requestId)}</p>`, result.status);
+    }
+    const tx = result.transaction;
+    diagnostic.record("approval_opened");
     const user = await session(req, res, tx.id); if (!user) return;
     const connected = (await repo.pool.query("SELECT email FROM play_service_accounts WHERE user_id=$1", [user.userId])).rows[0];
     if (!connected) return page(res, "Connect Play Console first", '<p>Save the Google service account, then restart the plugin connection.</p><a class="button" href="/mani_admin/play">Play Console settings</a>', 409);
@@ -91,8 +98,13 @@ export async function installPlayRoutes(app: Express, repo: HostedRepository, ba
   app.post("/play/oauth/consent", limit, async (req, res) => {
     const user = await getUser(req);
     if (!user || req.body.csrf !== user.csrf) return page(res, "Sign in required", "<p>Sign in and restart the connection.</p>", 403);
-    const tx = await repo.getAuthorizationTransaction(String(req.body.tx ?? ""));
-    if (!tx || tx.resource !== resource.href) return page(res, "Authorization request expired", "<p>Start a fresh Play Console plugin connection.</p>", 400);
+    const diagnostic = createOAuthDiagnostic("consent");
+    const result = await readAuthorizationTransaction(repo, req.body.tx, resource.href);
+    if ('reason' in result) {
+        diagnostic.record(result.reason);
+        return page(res, result.title, `<p>${esc(result.message)}</p><p>Reference: ${esc(diagnostic.requestId)}</p>`, result.status);
+    }
+    const tx = result.transaction;
     if (!(await repo.pool.query("SELECT 1 FROM play_service_accounts WHERE user_id=$1", [user.userId])).rows.length) return page(res, "Play Console connection required", '<a href="/mani_admin/play">Connect Google Play</a>', 409);
     const submitted: string[] = Array.isArray(req.body.scope) ? req.body.scope.map(String) : [String(req.body.scope ?? "")];
     const scopes = [...new Set(submitted.filter(s => PLAY_SCOPES.includes(s) && tx.scopes.includes(s)))];
@@ -100,6 +112,7 @@ export async function installPlayRoutes(app: Express, repo: HostedRepository, ba
     await repo.createAuthorizationCode({ code, clientId: tx.clientId, userId: user.userId, redirectUri: tx.redirectUri, challenge: tx.codeChallenge, resource: tx.resource, scopes });
     await repo.deleteAuthorizationTransaction(tx.id);
     const redirect = new URL(tx.redirectUri); redirect.searchParams.set("code", code); if (tx.state) redirect.searchParams.set("state", tx.state);
+    diagnostic.record("callback_issued");
     res.redirect(302, redirect.href);
   });
   app.post("/play/mcp", requireBearerAuth({ verifier: oauth, expectedResource: resource, resourceMetadataUrl: endpoint("/.well-known/oauth-protected-resource/play/mcp") }), express.json({ limit: "1mb" }), async (req, res) => {
@@ -114,3 +127,4 @@ export async function installPlayRoutes(app: Express, repo: HostedRepository, ba
   app.get("/play/mcp", (_req, res) => res.status(405).json({ error: "Use MCP Streamable HTTP POST." }));
   app.delete("/play/mcp", (_req, res) => res.status(405).json({ error: "Stateless MCP sessions cannot be deleted." }));
 }
+
