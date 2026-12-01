@@ -257,6 +257,13 @@ export class HostedRepository {
     return rows[0]?.transaction_data ?? null;
   }
 
+  async getAuthorizationTransactionStatus(id: string): Promise<{ status: 'missing' } | { status: 'expired' } | { status: 'pending'; transaction: HostedAuthorization }> {
+    const { rows } = await this.pool.query<{ transaction_data: HostedAuthorization; active: boolean }>("SELECT transaction_data, expires_at>now() AS active FROM oauth_transactions WHERE id=$1", [id]);
+    if (!rows[0]) return { status: 'missing' };
+    if (!rows[0].active) return { status: 'expired' };
+    return { status: 'pending', transaction: rows[0].transaction_data };
+  }
+
   async findAuthorizationCode(code: string, clientId: string): Promise<{ codeChallenge: string } | null> {
     const { rows } = await this.pool.query<{ code_challenge: string }>("SELECT code_challenge FROM oauth_codes WHERE code_hash=$1 AND client_id=$2 AND expires_at>now()", [hashToken(code), clientId]);
     return rows[0] ? { codeChallenge: rows[0].code_challenge } : null;

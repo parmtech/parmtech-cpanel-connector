@@ -1,3 +1,4 @@
+import { createOAuthDiagnostic, readAuthorizationTransaction } from './oauth-diagnostics.js';
 import express, { type Request, type Response, type NextFunction } from "express";
 import { rateLimit } from "express-rate-limit";
 import { Pool } from "pg";
@@ -181,9 +182,15 @@ app.post('/mani_admin/setup/finish',authBurstLimit,async(req,res)=>{
  return res.redirect(303,'/mani_admin');
 });
 app.get("/oauth/approve", async (req, res) => {
-  const txId = typeof req.query.tx === "string" ? req.query.tx : "";
-  const tx = await repository.getAuthorizationTransaction(txId);
-  if (!tx || tx.resource !== resource.href) return errorPage(res, "Authorization request expired", "This connection request is valid for 10 minutes and can only be used once. Start a new connection from your MCP client; refreshing this old page cannot renew it.", 400);
+    const diagnostic = createOAuthDiagnostic('approval');
+    const result = await readAuthorizationTransaction(repository, req.query.tx, resource.href);
+    if ('reason' in result) {
+        diagnostic.record(result.reason);
+        return errorPage(res, result.title, result.message + ' Reference: ' + diagnostic.requestId, result.status);
+    }
+    const tx = result.transaction;
+    const txId = tx.id;
+    diagnostic.record('approval_opened');
   if(!await repository.adminConfigured()){
     res.cookie('parmtech_setup_tx',txId,{httpOnly:true,secure:secureCookie,sameSite:'lax',path:'/',maxAge:15*60*1000});
     return res.redirect(303,'/mani_admin');
@@ -342,20 +349,37 @@ app.post("/logout", async (req, res) => {
 });
 
 app.post("/oauth/consent", async (req, res) => {
-  const user = await getUser(req);
-  if (!user || !verifyCsrf(user, req.body)) return errorPage(res, "Sign in required", "Sign in again to authorize this connection.", 401);
-  const txId = typeof req.body.tx === "string" ? req.body.tx : "";
-  const tx = await repository.getAuthorizationTransaction(txId);
-  if (!tx || tx.resource !== resource.href) return errorPage(res, "Authorization request expired", "This connection request is valid for 10 minutes and can only be used once. Start a new connection from your MCP client; refreshing this old page cannot renew it.", 400);
-  if (!(await repository.listAccounts(user.userId)).length) return errorPage(res, "Hosting connection required", "Your sign-in is valid, but no hosting profile is saved for this account. Add a hosting connection in settings, then return to this authorization request.", 409);
+    const diagnostic = createOAuthDiagnostic('consent');
+    const user = await getUser(req);
+    if (!user || !verifyCsrf(user, req.body)) {
+        diagnostic.record(!user ? 'sign_in_required' : 'csrf_rejected');
+        return errorPage(res, "Sign in required", "Sign in again to authorize this connection. Reference: " + diagnostic.requestId, 401);
+    }
+    const result = await readAuthorizationTransaction(repository, req.body.tx, resource.href);
+    if ('reason' in result) {
+        diagnostic.record(result.reason);
+        return errorPage(res, result.title, result.message + ' Reference: ' + diagnostic.requestId, result.status);
+    }
+    const tx = result.transaction;
+    const txId = tx.id;
+    if (!(await repository.listAccounts(user.userId)).length) {
+        diagnostic.record('hosting_required');
+        return errorPage(res, "Hosting connection required", "Your sign-in is valid, but no hosting profile is saved for this account. Add a hosting connection in settings, then return to this authorization request.", 409);
+    }
   const submitted: string[] = Array.isArray(req.body.scope) ? req.body.scope.map(String) : [String(req.body.scope ?? "")];
   const scopes = [...new Set(submitted.filter((scope) => OAUTH_SCOPES.includes(scope) && tx.scopes.includes(scope)))];
   const code = randomUUID() + randomUUID().replaceAll("-", "");
-  await repository.createAuthorizationCode({ code, clientId: tx.clientId, userId: user.userId, redirectUri: tx.redirectUri, challenge: tx.codeChallenge, resource: tx.resource, scopes });
-  await repository.deleteAuthorizationTransaction(txId);
+    try {
+      await repository.createAuthorizationCode({ code, clientId: tx.clientId, userId: user.userId, redirectUri: tx.redirectUri, challenge: tx.codeChallenge, resource: tx.resource, scopes });
+      await repository.deleteAuthorizationTransaction(txId);
+    } catch (error) {
+        diagnostic.record('consent_failed');
+        throw error;
+    }
   const redirect = new URL(tx.redirectUri);
   redirect.searchParams.set("code", code);
   if (tx.state) redirect.searchParams.set("state", tx.state);
+    diagnostic.record('callback_issued');
   res.redirect(302, redirect.href);
 });
 
