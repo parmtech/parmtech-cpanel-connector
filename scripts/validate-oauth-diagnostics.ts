@@ -44,10 +44,10 @@ assert.equal(unavailable.status, 503);
 assert(!JSON.stringify(unavailable).includes('PASSWORD_SECRET'));
 checks++;
 
-const original = console.info;
+const original = console.error;
 const lines: string[] = [];
 try {
-  console.info = (...values: unknown[]) => { lines.push(values.join(' ')); };
+  console.error = (...values: unknown[]) => { lines.push(values.join(' ')); };
   const diagnostic = createOAuthDiagnostic('consent');
   diagnostic.record('callback_issued');
   diagnostic.record('PASSWORD_SECRET\nSTATE_SECRET');
@@ -59,9 +59,9 @@ try {
   assert(!lines.join('').includes('SECRET'));
   assert(!lines.join('').includes(id));
   checks++;
-  console.info = () => { throw new Error('Log sink unavailable'); };
+  console.error = () => { throw new Error('Log sink unavailable'); };
   assert.doesNotThrow(() => diagnostic.record('consent_failed'));
   checks++;
-} finally { console.info = original; }
+} finally { console.error = original; }
 
 console.log(`OAuth diagnostics checks passed: ${checks}; truthful status, valid pending flow, secret redaction, and logging failure isolation.`);

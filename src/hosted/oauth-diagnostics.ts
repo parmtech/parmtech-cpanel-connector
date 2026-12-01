@@ -15,7 +15,7 @@ export function createOAuthDiagnostic(phase: 'approval' | 'consent') {
     record(event: string): void {
       if (!allowedEvents.has(event)) return;
       try {
-        console.info(JSON.stringify({ event: 'oauth_authorization', phase, outcome: event, requestId, at: new Date().toISOString() }));
+        console.error(JSON.stringify({ event: 'oauth_authorization', phase, outcome: event, requestId, at: new Date().toISOString() }));
       } catch { /* Logging must not interrupt authorization. */ }
     },
   };
