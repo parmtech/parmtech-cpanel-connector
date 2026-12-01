@@ -9,9 +9,22 @@ import { DEFAULT_CONTENT_SECURITY_POLICY, securityHeaders, allowOAuthCallback } 
 const callbacks = new Map([
   ["loopback", "http://localhost:48731/callback?existing=value"],
   ["loopback-ip", "http://127.0.0.1:49217/oauth/callback"],
+  ["loopback-ipv6", "http://[::1]:49217/oauth/callback"],
   ["external", "https://chatgpt.com/connector_platform/oauth/callback"],
+  ["external-other-client", "https://another-client.example/oauth/callback"],
   ["external-port", "https://client.example:8443/callback"],
   ["query", "https://client.example/callback?next=https://other.example&csp=;script-src%20*"],
+  ["muse", "https://agent.meta.ai/api/hatch/oauth/callback"],
+  ["muse-normalized", "https://AGENT.META.AI:443/api/hatch/oauth/callback"],
+  ["muse-direct", "https://muse.ai/api/hatch/oauth/callback"],
+  ["muse-other-path", "https://agent.meta.ai/other/callback"],
+  ["muse-trailing-slash", "https://agent.meta.ai/api/hatch/oauth/callback/"],
+  ["muse-query", "https://agent.meta.ai/api/hatch/oauth/callback?flow=example"],
+  ["muse-fragment", "https://agent.meta.ai/api/hatch/oauth/callback#example"],
+  ["muse-userinfo", "https://example@agent.meta.ai/api/hatch/oauth/callback"],
+  ["muse-http", "http://agent.meta.ai/api/hatch/oauth/callback"],
+  ["muse-port", "https://agent.meta.ai:8443/api/hatch/oauth/callback"],
+  ["muse-lookalike", "https://agent.meta.ai.example/api/hatch/oauth/callback"],
   ["wildcard", "https://*.example/callback"],
   ["punctuation", "https://client.example;script-src/callback"],
   ["opaque", "custom-client:/callback"],
@@ -48,12 +61,28 @@ try {
   for (const [fixture, expectedOrigin] of [
     ["loopback", "http://localhost:48731"],
     ["loopback-ip", "http://127.0.0.1:49217"],
+    ["loopback-ipv6", "http://[::1]:49217"],
     ["external", "https://chatgpt.com"],
+    ["external-other-client", "https://another-client.example"],
     ["external-port", "https://client.example:8443"],
     ["query", "https://client.example"],
+    ["muse-direct", "https://muse.ai"],
+    ["muse-other-path", "https://agent.meta.ai"],
+    ["muse-trailing-slash", "https://agent.meta.ai"],
+    ["muse-query", "https://agent.meta.ai"],
+    ["muse-fragment", "https://agent.meta.ai"],
+    ["muse-userinfo", "https://agent.meta.ai"],
+    ["muse-http", "http://agent.meta.ai"],
+    ["muse-port", "https://agent.meta.ai:8443"],
+    ["muse-lookalike", "https://agent.meta.ai.example"],
   ]) {
     assert.equal(await policy(`/approval/${fixture}`), DEFAULT_CONTENT_SECURITY_POLICY.replace(
       "form-action 'self'", `form-action 'self' ${expectedOrigin}`,
+    ));
+  }
+  for (const fixture of ["muse", "muse-normalized"]) {
+    assert.equal(await policy(`/approval/${fixture}`), DEFAULT_CONTENT_SECURITY_POLICY.replace(
+      "form-action 'self'", "form-action 'self' https://agent.meta.ai https://muse.ai",
     ));
   }
   for (const fixture of ["wildcard", "punctuation", "opaque"]) {
@@ -62,7 +91,7 @@ try {
   // An approval must not change the global policy or the redirect response.
   assert.equal(await policy("/login"), DEFAULT_CONTENT_SECURITY_POLICY);
   assert.equal(await policy("/consent", "POST"), DEFAULT_CONTENT_SECURITY_POLICY);
-  console.log("OAuth policy checks passed: approval-only callback origins, exact loopback ports, injection rejection, unchanged global security headers.");
+  console.log("OAuth policy checks passed: exact Muse callback redirect chain, unchanged other clients and loopback ports, injection rejection, unchanged global security headers.");
 } finally {
   server.closeAllConnections();
   await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
